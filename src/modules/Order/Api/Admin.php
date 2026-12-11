@@ -135,6 +135,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      * Update order settings.
      *
      * @optional string $period - Order billing period, ie: 1Y
+     * @optional int $product_id - new product for the order; renewal invoices bill the new product price
      * @optional string $expires_at - Order expiration date, ie: 2022-12-29
      * @optional string $activated_at - Order activation date, ie: 2022-12-29
      * @optional string $title - new order title

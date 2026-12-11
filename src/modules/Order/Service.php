@@ -1530,6 +1530,12 @@ class Service implements InjectionAwareInterface
         $order->setInvoiceOption($invoiceOption);
         $order->setTitle($data['title'] ?? $order->getTitle());
 
+        if (isset($data['product_id'])) {
+            $newProduct = $this->di['mod_service']('product')->findProductById((int) $data['product_id'])
+                ?? throw new InformationException('Product not found');
+            $order->setProductId((int) $newProduct->getId());
+        }
+
         if (isset($data['price'])) {
             $price = PriceValidator::validateAmount($data['price']);
             $order->setPrice($price);

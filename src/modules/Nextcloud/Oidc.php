@@ -24,6 +24,8 @@ class Oidc
     private const CODE_TTL = 60;
     private const TOKEN_TTL = 600;
     private const SSO_TICKET_TTL = 30;
+    public const SSO_COOKIE = 'fb_nc_sso';
+    public const SSO_COOKIE_TTL = 120;
 
     public function __construct(private readonly \Pimple\Container $di)
     {
@@ -136,6 +138,40 @@ class Oidc
         $data = $this->take('sso_' . hash('sha256', $ticket));
 
         return $data === null ? null : (int) $data['client_id'];
+    }
+
+    /**
+     * Signed client id for the short-lived SameSite=Lax cookie used to carry
+     * identity across the cross-site hop back from Nextcloud to /oidc/authorize.
+     * The Strict session cookie is not sent on that navigation.
+     */
+    public function ssoCookieValue(int $clientId): string
+    {
+        $exp = time() + self::SSO_COOKIE_TTL;
+        $payload = $clientId . '.' . $exp;
+
+        return $payload . '.' . hash_hmac('sha256', $payload, $this->clientSecret());
+    }
+
+    public function readSsoCookie(?string $raw): ?int
+    {
+        if (!is_string($raw)) {
+            return null;
+        }
+        $parts = explode('.', $raw);
+        if (count($parts) !== 3) {
+            return null;
+        }
+        [$id, $exp, $sig] = $parts;
+        if (!ctype_digit($id) || !ctype_digit($exp) || (int) $exp < time()) {
+            return null;
+        }
+        $payload = $id . '.' . $exp;
+        if (!hash_equals(hash_hmac('sha256', $payload, $this->clientSecret()), $sig)) {
+            return null;
+        }
+
+        return (int) $id;
     }
 
     /**

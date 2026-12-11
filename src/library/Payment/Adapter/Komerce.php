@@ -309,6 +309,32 @@ class Payment_Adapter_Komerce implements FOSSBilling\InjectionAwareInterface, FO
             throw new Payment_Exception('Komerce payment_id is missing.', [], 7033);
         }
 
+        // Idempotency: Komerce dapat mengirim callback berulang untuk
+        // payment_id yang sama. payment_id hanya ada di body JSON (bukan
+        // field txn_id), jadi dedupe generik ServiceTransaction tidak
+        // menangkapnya — tanpa cek ini, callback ke-2 membuat Transaction
+        // baru yang terlihat sebagai "invoice sudah lunas" dan memicu
+        // refund/credit dobel ke saldo client.
+        $duplicateTx = $this->di['em']->getRepository(Transaction::class)->findOneBy([
+            'txnId' => $paymentId,
+            'gateway' => $this->di['em']->getReference(PayGateway::class, $gateway_id),
+        ]);
+        if ($duplicateTx instanceof Transaction
+            && $duplicateTx->getId() !== $tx->getId()
+            && $duplicateTx->getStatus() === Transaction::STATUS_PROCESSED) {
+            $tx->setTxnId($paymentId);
+            $tx->setTxnStatus('PAID');
+            $tx->setCurrency('IDR');
+            $tx->setAmount('0');
+            $tx->setType(Payment_Transaction::TXTYPE_PAYMENT);
+            $tx->setStatus(Transaction::STATUS_PROCESSED);
+            $tx->setNote(sprintf('Komerce %s: duplicate callback — transaction #%d already processed', $paymentId, $duplicateTx->getId()));
+            $tx->setUpdatedAt(new DateTime());
+            $this->di['em']->flush();
+
+            return;
+        }
+
         $invoice = $tx->getInvoice();
         if (!$invoice instanceof Invoice && !empty($data['get']['invoice_id'])) {
             $invoice = $this->di['em']->getRepository(Invoice::class)->find((int) $data['get']['invoice_id']);
@@ -374,6 +400,27 @@ class Payment_Adapter_Komerce implements FOSSBilling\InjectionAwareInterface, FO
 
         $fresh = $this->di['em']->getRepository(Invoice::class)->find($invoice->getId());
         if ($fresh instanceof Invoice && $fresh->getStatus() === Invoice::STATUS_PAID) {
+            // Invoice sudah lunas (mis. ter-cover saldo via auto-pay credits,
+            // atau dibayar admin) — dana gateway ini adalah kelebihan bayar.
+            // Kembalikan ke dompet client sebesar nominal invoice (dibatasi
+            // nominal yang diterima gateway) agar tidak hangus.
+            $invoiceService = $this->di['mod_service']('Invoice');
+            $refundAmount = min(
+                (float) $invoiceService->getTotalWithTax($fresh),
+                max($received, 0.0)
+            );
+            if ($refundAmount > 0) {
+                $client = $this->di['em']->getRepository(Client::class)->find($invoice->getClientId());
+                if ($client !== null) {
+                    $this->di['mod_service']('Client')->addFunds($client, $refundAmount, 'Komerce refund ' . $paymentId, [
+                        'amount' => $refundAmount,
+                        'description' => 'Komerce payment ' . $paymentId . ' untuk invoice yang sudah lunas — dikembalikan ke saldo',
+                        'type' => 'transaction',
+                        'rel_id' => $tx->getId(),
+                    ]);
+                    $tx->setNote(sprintf('Komerce %s: invoice already paid, %s credited back to client balance', $paymentId, number_format($refundAmount, 2, '.', '')));
+                }
+            }
             $tx->setStatus(Transaction::STATUS_PROCESSED);
             $tx->setUpdatedAt(new DateTime());
             $this->di['em']->flush();
@@ -398,7 +445,15 @@ class Payment_Adapter_Komerce implements FOSSBilling\InjectionAwareInterface, FO
             } else {
                 // VA fee is a flat surcharge paid by the customer on top of the invoice total,
                 // so merchant_receives equals the invoice total exactly. Validate directly.
-                $invoiceService->validatePaymentAmount($received, $expected);
+                // IDR payments are integer rupiah: a sub-rupiah invoice fraction can never be
+                // settled by the gateway, so accept a gap below Rp 1 instead of failing forever.
+                $underpayment = $expected - $received;
+                $isSubRupiahGap = strtoupper((string) $invoice->getCurrency()) === 'IDR'
+                    && $underpayment > 0
+                    && $underpayment < 1.0;
+                if (!$isSubRupiahGap) {
+                    $invoiceService->validatePaymentAmount($received, $expected);
+                }
             }
         } catch (FOSSBilling\Exception $e) {
             $tx->setStatus(Transaction::STATUS_ERROR);

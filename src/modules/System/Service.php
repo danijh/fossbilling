@@ -427,7 +427,7 @@ class Service
                 if (!$lastErrorReportingNudge) {
                     // The user upgraded from a version that didn't have error reporting functionality, so let's nudge them about it now.
                     return [
-                        'text' => __trans("Consider opting into error reporting to help the upstream project maintainers improve the software. (Message will remain for 15 minutes)"),
+                        'text' => __trans('Consider opting into error reporting to help the upstream project maintainers improve the software. (Message will remain for 15 minutes)'),
                         'url' => $url,
                     ];
                 } elseif ((version_compare(SentryHelper::last_change, $lastErrorReportingNudge) === 1) && Config::getProperty('debug_and_monitoring.report_errors', false) && !Version::isPreviewVersion()) {
@@ -438,7 +438,7 @@ class Service
                     $item->expiresAfter(60 * 60 * 24);
 
                     return [
-                        'text' => __trans("Upstream error reporting has changed since you last reviewed it. Review the changes before continuing to send reports. (This message will remain for 24 hours)"),
+                        'text' => __trans('Upstream error reporting has changed since you last reviewed it. Review the changes before continuing to send reports. (This message will remain for 24 hours)'),
                         'url' => $url,
                     ];
                 }

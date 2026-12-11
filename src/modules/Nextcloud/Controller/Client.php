@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace Box\Mod\Nextcloud\Controller;
 
 use Box\Mod\Nextcloud\Oidc;
+use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -69,11 +70,30 @@ class Client implements \FOSSBilling\InjectionAwareInterface
         // attached when the ticket link was opened from another origin, such as a headless frontend.
         $target = htmlspecialchars($this->di['url']->link('nextcloud/open'), ENT_QUOTES);
 
-        return new Response(
+        // The Strict session cookie is not sent when Nextcloud later redirects back to
+        // /oidc/authorize (cross-site). Carry the identity in a short-lived Lax cookie
+        // instead; it is sent on that top-level GET navigation.
+        $expires = time() + Oidc::SSO_COOKIE_TTL;
+        $cookie = new Cookie(
+            Oidc::SSO_COOKIE,
+            $this->oidc()->ssoCookieValue($clientId),
+            $expires,
+            '/nextcloud',
+            null,
+            $app->getRequest()->isSecure(),
+            true,
+            false,
+            'lax',
+        );
+
+        $response = new Response(
             '<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="0;url=' . $target . '"><a href="' . $target . '">Continue</a>',
             200,
             ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store', 'Referrer-Policy' => 'no-referrer'],
         );
+        $response->headers->setCookie($cookie);
+
+        return $response;
     }
 
     public function get_open(\Box_App $app): Response
@@ -105,14 +125,47 @@ class Client implements \FOSSBilling\InjectionAwareInterface
             return $this->json(['error' => 'invalid_request'], 400);
         }
 
-        if (!$this->di['auth']->isClientLoggedIn() && $oidc->portalLoginUrl() !== null) {
-            return $app->redirectUrl($oidc->portalLoginUrl());
+        $client = $this->ssoClient($app);
+        if ($client === null) {
+            if ($oidc->portalLoginUrl() !== null) {
+                return $app->redirectUrl($oidc->portalLoginUrl());
+            }
+            $this->di['is_client_logged'];
         }
 
-        $this->di['is_client_logged'];
-        $client = $this->di['loggedin_client'];
-
         return $app->redirectUrl($oidc->authorize((int) $client->getId(), $query));
+    }
+
+    /**
+     * Resolves the client for the OIDC authorize step: the regular session when
+     * present, otherwise the short-lived Lax cookie set by /nextcloud/sso —
+     * the Strict session cookie is not sent on this cross-site navigation.
+     */
+    private function ssoClient(\Box_App $app): ?\Box\Mod\Client\Entity\Client
+    {
+        if ($this->di['auth']->isClientLoggedIn()) {
+            try {
+                $client = $this->di['loggedin_client'];
+                if ($client instanceof \Box\Mod\Client\Entity\Client) {
+                    return $client;
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        $clientId = $this->oidc()->readSsoCookie(
+            $app->getRequest()->cookies->get(Oidc::SSO_COOKIE)
+        );
+        if ($clientId === null) {
+            return null;
+        }
+
+        $client = $this->di['em']->getRepository(\Box\Mod\Client\Entity\Client::class)->find($clientId);
+
+        return $client instanceof \Box\Mod\Client\Entity\Client
+            && $client->getStatus() === \Box\Mod\Client\Entity\Client::ACTIVE
+            ? $client
+            : null;
     }
 
     public function post_token(\Box_App $app): JsonResponse

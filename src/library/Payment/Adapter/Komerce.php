@@ -132,9 +132,7 @@ class Payment_Adapter_Komerce implements FOSSBilling\InjectionAwareInterface, FO
             CURLOPT_TIMEOUT => 25,
             CURLOPT_HTTPHEADER => $headers,
         ]);
-        $body = curl_exec($ch);
-        $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
+        [$body, $code] = $this->curlWithRateLimitRetry($ch);
 
         $json = is_string($body) ? json_decode($body, true) : null;
         if (!is_array($json) || $code < 200 || $code >= 300) {
@@ -144,6 +142,35 @@ class Payment_Adapter_Komerce implements FOSSBilling\InjectionAwareInterface, FO
         }
 
         return $json;
+    }
+
+    /**
+     * Execute a curl request, retrying on HTTP 429 (rate limit) with a short
+     * backoff. Komerce asks clients to "retry in N seconds"; IPN bursts can
+     * otherwise fail settlement permanently.
+     */
+    private function curlWithRateLimitRetry(\CurlHandle $ch): array
+    {
+        $body = false;
+        $code = 0;
+        for ($attempt = 0; $attempt < 4; $attempt++) {
+            if ($attempt > 0) {
+                // Honor the gateway hint when present, capped to keep IPN fast.
+                $wait = min(8, 2 * $attempt);
+                if (is_string($body) && preg_match('/retry in (\d+) seconds/i', $body, $m)) {
+                    $wait = min(10, max($wait, (int) $m[1]));
+                }
+                sleep($wait);
+            }
+            $body = curl_exec($ch);
+            $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            if ($code !== 429) {
+                break;
+            }
+        }
+        curl_close($ch);
+
+        return [$body, $code];
     }
 
     private function request(string $method, string $path, ?array $payload = null): array
@@ -162,9 +189,7 @@ class Payment_Adapter_Komerce implements FOSSBilling\InjectionAwareInterface, FO
         }
         $opts[CURLOPT_HTTPHEADER] = $headers;
         curl_setopt_array($ch, $opts);
-        $body = curl_exec($ch);
-        $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
+        [$body, $code] = $this->curlWithRateLimitRetry($ch);
 
         $json = is_string($body) ? json_decode($body, true) : null;
         if (!is_array($json) || $code < 200 || $code >= 300) {

@@ -1,0 +1,10 @@
+{
+  "id": "filebrowserhook",
+  "type": "mod",
+  "name": "Filebrowser Provisioning Hook",
+  "description": "Notifies an external provisioning endpoint whenever a new FOSSBilling client is created (guest signup, Google signup, or admin-created), so a matching filebrowser-quantum account can be created automatically.",
+  "author": "Sangatta Cloud",
+  "license": "Apache-2.0",
+  "icon_url": "icon.svg",
+  "version": "1.0.0"
+}
